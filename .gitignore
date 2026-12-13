@@ -1,0 +1,15 @@
+# Runtime state — persisted via Actions cache, never committed
+walmart-dc-state.json
+*.state.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

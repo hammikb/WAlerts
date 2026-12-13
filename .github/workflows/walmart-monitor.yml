@@ -1,0 +1,49 @@
+name: walmart-monitor
+
+on:
+  schedule:
+    - cron: '0 * * * *'    # hourly, on the hour (UTC). GitHub cron is best-effort.
+  workflow_dispatch: {}     # manual "Run workflow" button / gh workflow run
+
+# One monitor at a time; queue rather than cancel so a slow run is not killed.
+concurrency:
+  group: walmart-monitor
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    name: Check watchlist (price / stock / delist)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Restore the previous run's state so change-detection has a baseline.
+      # Unique key per run + prefix restore-keys is the standard mutable-state
+      # pattern for ephemeral runners. Saved automatically at job end.
+      - name: Restore state
+        uses: actions/cache@v4
+        with:
+          path: walmart-dc-state.json
+          key: walmart-state-${{ github.run_id }}
+          restore-keys: |
+            walmart-state-
+
+      - name: Run monitor
+        env:
+          WALMART_ITEM_IDS: ${{ secrets.WALMART_ITEM_IDS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          STATE_FILE: walmart-dc-state.json
+          DELAY_SECONDS: '1.5'
+        run: python walmart_dc_monitor.py
+        # The monitor prints {"summary": {...}, "events": [...]} to stdout;
+        # it is captured in this step's log. Empty DISCORD_WEBHOOK_URL = no alerts.
