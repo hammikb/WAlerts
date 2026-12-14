@@ -16,8 +16,11 @@ Validated 2026-12-07 from GitHub Actions (Azure DC egress): search-by-id
 burst with zero blocks. See WALMART-ZERO-RESIDENTIAL.md.
 
 Stdlib only. Configure via env:
-  WALMART_ITEM_IDS        comma-separated usItemIds (used if no watchlist)
-  WATCHLIST_URL           remote watchlist JSON endpoint (optional)
+  SUPABASE_URL         Supabase project URL (https://<ref>.supabase.co). With
+  SUPABASE_KEY         both set, the watchlist is read from the PokeAlert
+                       products table (active Walmart rows) instead of below.
+  WALMART_ITEM_IDS        comma-separated usItemIds (fallback source)
+  WATCHLIST_URL           remote watchlist JSON endpoint (fallback source)
   INGEST_TOKEN            bearer token for WATCHLIST_URL
   STATE_FILE              path to persisted state JSON (default state file)
   DISCORD_WEBHOOK_URL     optional webhook; posts one message per change
@@ -210,10 +213,55 @@ def check_item(item_id, delay):
     return record
 
 
+def fetch_supabase_items(base_url, credential):
+    """Query the PokeAlert Supabase products table for the Walmart watchlist.
+
+    Returns (ids, err): ids are the numeric product_key values of the active
+    Walmart rows, in table order; err is a non-empty string when the request
+    or the response shape was unusable (ids is then empty).
+    """
+    url = (base_url.rstrip("/") + "/rest/v1/products"
+           "?select=product_key&retailer=eq.walmart&active=eq.true&order=product_key")
+    req = urllib.request.Request(url, headers={
+        "apikey": credential,
+        "Authorization": "Bearer " + credential,
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            rows = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:  # noqa: BLE001 - a broken watchlist must not crash the run
+        return [], repr(exc)[:200]
+    if not isinstance(rows, list):
+        return [], "unexpected response shape: " + type(rows).__name__
+    ids = [str(row.get("product_key") or "").strip()
+           for row in rows if isinstance(row, dict)]
+    return [item for item in ids if item.isdigit()], None
+
+
 def load_watchlist():
+    """Resolve the item list; returns (ids, source).
+
+    Source priority: Supabase products table -> WATCHLIST_URL -> WALMART_ITEM_IDS.
+    A Supabase failure OR an empty result falls through loudly on stderr: a read
+    that returns 200 + [] (tightened RLS, wrong key, empty table) must never
+    silently zero the watchlist while fallback IDs exist.
+    """
     ids = []
+    source = "none"
+    supabase_url = os.environ.get("SUPABASE_URL", "").strip()
+    credential = os.environ.get("SUPABASE_KEY", "").strip()
+    if supabase_url and credential:
+        ids, err = fetch_supabase_items(supabase_url, credential)
+        if err:
+            print("supabase watchlist fetch failed:", err, file=sys.stderr)
+        elif not ids:
+            print("supabase returned 0 active walmart rows "
+                  "(key rotated? RLS tightened?) - falling back", file=sys.stderr)
+        else:
+            source = "supabase"
     url = os.environ.get("WATCHLIST_URL", "").strip()
-    if url:
+    if not ids and url:
         token = os.environ.get("INGEST_TOKEN", "")
         req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
         try:
@@ -236,15 +284,19 @@ def load_watchlist():
                     for value in node:
                         walk(value)
             walk(payload)
+            if ids:
+                source = "WATCHLIST_URL"
     if not ids:
         ids = re.findall(r"\d{6,}", os.environ.get("WALMART_ITEM_IDS", ""))
+        if ids:
+            source = "WALMART_ITEM_IDS"
     seen = set()
     ordered = []
     for item_id in ids:
         if item_id not in seen:
             seen.add(item_id)
             ordered.append(item_id)
-    return ordered
+    return ordered, source
 
 
 def notify(webhook, events):
@@ -271,9 +323,11 @@ def notify(webhook, events):
 def main():
     delay = float(os.environ.get("DELAY_SECONDS", "1.5"))
     state_file = os.environ.get("STATE_FILE", "walmart-dc-state.json")
-    item_ids = load_watchlist()
+    item_ids, source = load_watchlist()
     if not item_ids:
-        print(json.dumps({"error": "no item ids", "hint": "set WALMART_ITEM_IDS or WATCHLIST_URL+INGEST_TOKEN"}))
+        print(json.dumps({"error": "no item ids", "hint":
+                          "set SUPABASE_URL+SUPABASE_KEY, or WALMART_ITEM_IDS, "
+                          "or WATCHLIST_URL+INGEST_TOKEN"}))
         return 2
     old_state = {}
     if os.path.exists(state_file):
@@ -285,7 +339,7 @@ def main():
     new_state = {}
     events = []
     summary = {"checked": 0, "ok": 0, "blocked_only": 0, "delisted": 0, "missing": 0,
-               "changed": 0, "wire_bytes": 0}
+               "changed": 0, "wire_bytes": 0, "watchlist_source": source}
     for item_id in item_ids:
         record = check_item(item_id, delay)
         summary["checked"] += 1

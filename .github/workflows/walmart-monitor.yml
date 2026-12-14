@@ -40,6 +40,11 @@ jobs:
 
       - name: Run monitor
         env:
+          # Watchlist sources, first-that-returns-ids wins (see README):
+          # Supabase products table -> WATCHLIST_URL -> WALMART_ITEM_IDS.
+          # Unset secrets are empty strings; the monitor skips Supabase then.
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           WALMART_ITEM_IDS: ${{ secrets.WALMART_ITEM_IDS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           STATE_FILE: walmart-dc-state.json
