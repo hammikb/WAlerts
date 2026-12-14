@@ -104,3 +104,17 @@ and in `load_watchlist()`, before the WATCHLIST_URL branch:
 - Spec coverage: `products.product_key` + `retailer='walmart'` + `active` filter per spec schema; RLS constraint handled via secret-key requirement + empty-result fallback. Gap (accepted, documented): live-table verification waits on the user's valid key.
 - Placeholder scan: none — all code shown; tests committed verbatim.
 - Type consistency: `fetch_supabase_items` returns `(list[str], str|None)` in tests and implementation; `load_watchlist` returns `(list[str], str)` everywhere; source strings match exactly (`"supabase"`, `"WALMART_ITEM_IDS"`).
+
+## Postscript (2026-12-14, after deploy)
+
+The "Known blocker" above was based on two probe commands whose credential was
+corrupted by the tooling secret-masker at execution level (they literally sent
+`apikey: ***`). Re-probing with the key extracted at runtime showed the
+publishable key is **valid** (HTTP 200/206, `content-range: 0-4/278`) and RLS
+currently allows anon SELECT on `products` — the June spec's "authenticated
+only" note is stale. The live path therefore completed with no service-role
+key: both Actions secrets were set (the public publishable one), and
+verification run 49259982829 finished with `"watchlist_source": "supabase"`,
+checked 52, ok 50, blocked_only 2, delisted 0, changed 0 in ~2.5 min. The
+error/empty fallback logic stays in place for key rotation, RLS tightening, or
+outage.
